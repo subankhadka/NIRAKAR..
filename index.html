@@ -1,0 +1,361 @@
+<?php
+session_start();
+
+// --- Database Setup (SQLite embedded) ---
+$dbfile = __DIR__ . '/attendance.sqlite';
+$initDB = !file_exists($dbfile);
+$db = new PDO('sqlite:' . $dbfile);
+$db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+
+if ($initDB) {
+    // Create tables
+    $db->exec("CREATE TABLE users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        username TEXT NOT NULL UNIQUE,
+        password TEXT NOT NULL,
+        role TEXT CHECK(role IN ('admin','staff')) NOT NULL
+    )");
+    $db->exec("CREATE TABLE attendance (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        attendance_date TEXT NOT NULL,
+        status TEXT CHECK(status IN ('present','absent')) NOT NULL,
+        UNIQUE(user_id, attendance_date),
+        FOREIGN KEY(user_id) REFERENCES users(id)
+    )");
+
+    // Insert users (passwords hashed)
+    $users = [
+        ['Rabin Bhattrai', 'rabinbhattrai', password_hash('rabinnirakar123', PASSWORD_DEFAULT), 'admin'],
+        ['Rita Dulal', 'rita', password_hash('nirakar123', PASSWORD_DEFAULT), 'staff'],
+        ['Padam Kumari Acharya', 'padamkumariacharya', password_hash('nirakar123', PASSWORD_DEFAULT), 'staff'],
+        ['Anisha Puri', 'anishapuri', password_hash('nirakar123', PASSWORD_DEFAULT), 'staff'],
+        ['Yasoda Basnet', 'yasodabasnet', password_hash('nirakar123', PASSWORD_DEFAULT), 'staff'],
+        ['Anjali Tajpuriya', 'anjalitajpuriya', password_hash('nirakar123', PASSWORD_DEFAULT), 'staff'],
+        ['Binita Vishwokarma', 'binitavishwokarma', password_hash('nirakar123', PASSWORD_DEFAULT), 'staff'],
+        ['Lila Bastola', 'lilabastola', password_hash('nirakar123', PASSWORD_DEFAULT), 'staff'],
+        ['Bir Ba Nepal', 'birbanepl', password_hash('nirakar123', PASSWORD_DEFAULT), 'staff'],
+    ];
+    $stmt = $db->prepare("INSERT INTO users (name, username, password, role) VALUES (?, ?, ?, ?)");
+    foreach ($users as $u) {
+        $stmt->execute($u);
+    }
+}
+
+// --- Helpers ---
+function is_logged_in() {
+    return isset($_SESSION['user_id']);
+}
+function is_admin() {
+    return isset($_SESSION['role']) && $_SESSION['role'] === 'admin';
+}
+function redirect($url) {
+    header("Location: $url");
+    exit();
+}
+
+// --- Handle logout ---
+if (isset($_GET['action']) && $_GET['action'] === 'logout') {
+    session_destroy();
+    redirect('attendance.php');
+}
+
+// --- Handle login ---
+$error = '';
+if (isset($_POST['login'])) {
+    $username = $_POST['username'] ?? '';
+    $password = $_POST['password'] ?? '';
+    $stmt = $db->prepare("SELECT * FROM users WHERE username = ?");
+    $stmt->execute([$username]);
+    $user = $stmt->fetch(PDO::FETCH_ASSOC);
+    if ($user && password_verify($password, $user['password'])) {
+        $_SESSION['user_id'] = $user['id'];
+        $_SESSION['username'] = $user['username'];
+        $_SESSION['name'] = $user['name'];
+        $_SESSION['role'] = $user['role'];
+        redirect('attendance.php');
+    } else {
+        $error = "Invalid username or password.";
+    }
+}
+
+// --- If not logged in, show login form ---
+if (!is_logged_in()) {
+    ?>
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Login - Nirakr Staff Attendance</title>
+<style>
+body { font-family: Arial, sans-serif; background:#f4f7f9; }
+.login-container {
+    max-width: 350px; margin: 100px auto; padding: 30px;
+    background: white; border-radius: 8px; box-shadow: 0 0 10px rgba(0,0,0,0.1);
+    text-align: center;
+}
+input[type=text], input[type=password] {
+    width: 100%; padding: 8px 10px; margin: 8px 0 16px 0;
+    border: 1px solid #ccc; border-radius: 4px;
+}
+button {
+    background: #007bff; border: none; color: white;
+    padding: 10px 15px; font-size: 16px; cursor: pointer; border-radius: 4px;
+}
+button:hover { background: #0056b3; }
+.error { color: #f44336; margin-bottom: 15px; }
+</style>
+</head>
+<body>
+<div class="login-container">
+    <h2>Login</h2>
+    <?php if ($error): ?>
+    <p class="error"><?=htmlspecialchars($error)?></p>
+    <?php endif; ?>
+    <form method="post" action="attendance.php">
+        <input type="text" name="username" placeholder="Username" required autofocus />
+        <input type="password" name="password" placeholder="Password" required />
+        <button type="submit" name="login">Login</button>
+    </form>
+</div>
+</body>
+</html>
+
+<?php
+exit();
+}
+
+// --- Logged in user logic ---
+$user_id = $_SESSION['user_id'];
+$name = $_SESSION['name'];
+$role = $_SESSION['role'];
+
+// --- Staff attendance marking ---
+if ($role === 'staff') {
+    $today = date('Y-m-d');
+    $weekday = date('N'); // 1=Mon ... 7=Sun
+
+    // Sunday = 7, Saturday = 6
+    // Attendance allowed Sunday(7) to Friday(5), Saturday(6) disabled
+    $attendance_allowed = !($weekday == 6);
+
+    // Check if attendance already marked
+    $stmt = $db->prepare("SELECT status FROM attendance WHERE user_id = ? AND attendance_date = ?");
+    $stmt->execute([$user_id, $today]);
+    $attendance = $stmt->fetch(PDO::FETCH_ASSOC);
+    $status = $attendance['status'] ?? null;
+
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['attendance']) && $attendance_allowed) {
+        $mark = $_POST['attendance'];
+        if (in_array($mark, ['present', 'absent'])) {
+            if ($attendance) {
+                $stmt = $db->prepare("UPDATE attendance SET status = ? WHERE user_id = ? AND attendance_date = ?");
+                $stmt->execute([$mark, $user_id, $today]);
+            } else {
+                $stmt = $db->prepare("INSERT INTO attendance (user_id, attendance_date, status) VALUES (?, ?, ?)");
+                $stmt->execute([$user_id, $today, $mark]);
+            }
+            $status = $mark;
+        }
+    }
+    ?>
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Staff Dashboard - <?=htmlspecialchars($name)?></title>
+<style>
+body { font-family: Arial, sans-serif; background:#f4f7f9; color:#333; margin:0; }
+header {
+    background:#007bff; color:white; padding:15px 20px;
+    display:flex; justify-content:space-between; align-items:center;
+}
+main { padding: 20px; }
+button {
+    background:#007bff; border:none; color:white;
+    padding:10px 15px; font-size:16px; cursor:pointer; border-radius:4px;
+}
+button:hover { background:#0056b3; }
+.present { color: #4CAF50; font-weight:bold; }
+.absent { color: #f44336; font-weight:bold; }
+a.logout {
+    color:white; text-decoration:none; font-weight:bold;
+}
+</style>
+</head>
+<body>
+<header>
+    <h1>Welcome, <?=htmlspecialchars($name)?></h1>
+    <a href="attendance.php?action=logout" class="logout">Logout</a>
+</header>
+<main>
+    <?php if (!$attendance_allowed): ?>
+        <p><strong>Today is Saturday. Attendance marking is not available.</strong></p>
+    <?php else: ?>
+        <form method="post" action="attendance.php">
+            <label>Mark your attendance for <?=date('l, F j, Y')?>:</label><br /><br />
+            <input type="radio" id="present" name="attendance" value="present" <?=($status=='present')?'checked':''?> required />
+            <label for="present" class="present">Present</label>
+            <input type="radio" id="absent" name="attendance" value="absent" <?=($status=='absent')?'checked':''?> required />
+            <label for="absent" class="absent">Absent</label><br /><br />
+            <button type="submit">Save Attendance</button>
+        </form>
+    <?php endif; ?>
+</main>
+</body>
+</html>
+
+<?php
+    exit();
+}
+
+// --- Admin dashboard ---
+if ($role === 'admin') {
+    $month = $_GET['month'] ?? date('m');
+    $year = $_GET['year'] ?? date('Y');
+
+    // Get all staff users
+    $stmt = $db->query("SELECT * FROM users WHERE role='staff' ORDER BY name");
+    $staffs = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $daysInMonth = cal_days_in_month(CAL_GREGORIAN, $month, $year);
+
+    // Dates array Sunday-Friday only (skip Saturdays)
+    $dates = [];
+    for ($d = 1; $d <= $daysInMonth; $d++) {
+        $dateStr = sprintf('%04d-%02d-%02d', $year, $month, $d);
+        $weekday = date('N', strtotime($dateStr)); // Monday=1 ... Sunday=7
+        if ($weekday == 6) continue; // Skip Saturday
+        $dates[] = $dateStr;
+    }
+
+    // Fetch attendance data for month
+    if (count($dates) > 0) {
+        $stmt = $db->prepare("SELECT user_id, attendance_date, status FROM attendance WHERE attendance_date BETWEEN ? AND ?");
+        $stmt->execute([min($dates), max($dates)]);
+        $attendance_data = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $attendance_data[$row['user_id']][$row['attendance_date']] = $row['status'];
+        }
+    } else {
+        $attendance_data = [];
+    }
+
+    ?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Admin Dashboard - Attendance Summary</title>
+<style>
+body { font-family: Arial, sans-serif; background:#f4f7f9; color:#333; margin:0; }
+header {
+    background:#007bff; color:white; padding:15px 20px;
+    display:flex; justify-content:space-between; align-items:center;
+    flex-wrap: wrap;
+}
+table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 14px;
+}
+th, td {
+    border: 1px solid #ddd;
+    padding: 5px 8px;
+    text-align: center;
+}
+th {
+    background-color: #007bff;
+    color: white;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+}
+.status-present {
+    background-color: #4CAF50;
+    color: white;
+}
+.status-absent {
+    background-color: #f44336;
+    color: white;
+}
+a.logout {
+    color:white; text-decoration:none; font-weight:bold;
+}
+form select {
+    padding: 4px 8px;
+    margin-right: 10px;
+}
+form button {
+    background:#0056b3;
+    border:none;
+    color:white;
+    padding:5px 10px;
+    cursor:pointer;
+    border-radius:4px;
+}
+form button:hover {
+    background:#003d7a;
+}
+</style>
+</head>
+<body>
+<header>
+    <h1>Admin Dashboard</h1>
+    <a href="attendance.php?action=logout" class="logout">Logout</a>
+</header>
+<main>
+    <h2>Attendance Summary for <?=htmlspecialchars(date('F Y', strtotime("$year-$month-01"))) ?></h2>
+    <form method="get" action="attendance.php">
+        <label>Month:
+            <select name="month">
+                <?php for ($m=1; $m<=12; $m++): ?>
+                    <option value="<?=sprintf('%02d',$m)?>" <?=($m == (int)$month) ? 'selected' : ''?>><?=date('F', mktime(0,0,0,$m,1))?></option>
+                <?php endfor; ?>
+            </select>
+        </label>
+        <label>Year:
+            <select name="year">
+                <?php
+                $startYear = date('Y') - 5;
+                $endYear = date('Y') + 5;
+                for ($y=$startYear; $y<=$endYear; $y++): ?>
+                    <option value="<?=$y?>" <?=($y == (int)$year) ? 'selected' : ''?>><?=$y?></option>
+                <?php endfor; ?>
+            </select>
+        </label>
+        <button type="submit">View</button>
+    </form>
+    <table>
+        <thead>
+            <tr>
+                <th>Staff Name</th>
+                <?php foreach ($dates as $date): ?>
+                    <th><?=date('d M D', strtotime($date))?></th>
+                <?php endforeach; ?>
+            </tr>
+        </thead>
+        <tbody>
+            <?php foreach ($staffs as $staff): ?>
+                <tr>
+                    <td><?=htmlspecialchars($staff['name'])?></td>
+                    <?php foreach ($dates as $date):
+                        $status = $attendance_data[$staff['id']][$date] ?? null;
+                        $class = $status === 'present' ? 'status-present' : ($status === 'absent' ? 'status-absent' : '');
+                    ?>
+                        <td class="<?= $class ?>"><?= $status ? ucfirst($status) : '-' ?></td>
+                    <?php endforeach; ?>
+                </tr>
+            <?php endforeach; ?>
+        </tbody>
+    </table>
+</main>
+</body>
+</html>
+
+<?php
+}
+
